@@ -6,6 +6,7 @@ import { renderDiagram, isMathLanguage, isMermaidLanguage } from './codeBlockCop
 import { selfContainedKatexCss } from './katexExportCss'
 import { renderMath } from './math'
 import { getMermaidStyle, mermaidBackground } from './mermaidTheme'
+import type { Lang } from '../../../shared/ipc'
 
 function escapeHtml(text: string): string {
   return text
@@ -139,9 +140,71 @@ export async function buildWordBody(bodyHtml: string, renderHtml: boolean): Prom
   return template.innerHTML
 }
 
-export async function buildHtmlDocument(bodyHtml: string, title: string, renderHtml: boolean): Promise<string> {
+function buildExportOutline(body: DocumentFragment, label: string, lang: Lang): string {
+  const headings = body.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')
+  if (!headings.length) return ''
+
+  // Preserve existing link targets, including named anchors and IDs later in the document.
+  const firstById = new Map<string, Element>()
+  const reserved = new Set<string>()
+  for (const element of body.querySelectorAll('[id], a[name]')) {
+    if (element.id) {
+      reserved.add(element.id)
+      if (!firstById.has(element.id)) firstById.set(element.id, element)
+    }
+    const name = element.getAttribute('name')
+    if (name) reserved.add(name)
+  }
+
+  const list = document.createElement('ul')
+  let nextId = 1
+  for (const heading of headings) {
+    if (heading.closest('[hidden], [aria-hidden="true"], pre, code, svg, math, .diagram-export')) continue
+    const copy = heading.cloneNode(true) as HTMLElement
+    for (const node of copy.querySelectorAll('[hidden], [aria-hidden="true"]')) node.remove()
+    for (const node of copy.querySelectorAll('[data-type="math_inline"], img, br')) {
+      node.replaceWith(node.getAttribute('data-value') ?? node.getAttribute('alt') ?? ' ')
+    }
+    const text = copy.textContent.replace(/\s+/g, ' ').trim()
+    if (!text) continue
+
+    if (!heading.id || firstById.get(heading.id) !== heading) {
+      let id: string
+      do { id = `inkmark-section-${nextId++}` } while (reserved.has(id))
+      heading.id = id
+    }
+    const link = document.createElement('a')
+    link.setAttribute('href', `#${encodeURIComponent(heading.id)}`)
+    link.textContent = text
+    link.setAttribute('aria-label', text)
+    const item = list.appendChild(document.createElement('li'))
+    item.style.setProperty('--heading-depth', heading.tagName[1])
+    item.append(link)
+  }
+  if (!list.childElementCount) return ''
+
+  const details = document.createElement('details')
+  details.open = true
+  details.className = 'export-outline'
+  details.lang = lang
+  const toggle = details.appendChild(document.createElement('summary'))
+  toggle.setAttribute('aria-label', label)
+  toggle.appendChild(document.createElement('span')).textContent = label
+  const nav = details.appendChild(document.createElement('nav'))
+  nav.setAttribute('aria-label', label)
+  nav.append(list)
+  return details.outerHTML
+}
+
+export async function buildHtmlDocument(
+  bodyHtml: string,
+  title: string,
+  renderHtml: boolean,
+  outline?: { label: string; lang: Lang }
+): Promise<string> {
   const safeTitle = escapeHtml(title)
   const template = await prepareBody(bodyHtml, renderHtml, 'html')
+  const navigation = outline ? buildExportOutline(template.content, outline.label, outline.lang) : ''
   return `<!doctype html>
 <html lang="en" data-theme="light">
 <head>
@@ -155,6 +218,7 @@ ${selfContainedKatexCss}
 </style>
 </head>
 <body class="export-page">
+${navigation}
 <main class="md-body">${template.innerHTML}</main>
 </body>
 </html>`

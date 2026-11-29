@@ -83,7 +83,7 @@ export function UpdateDialog({ update, onClose }: {
   return (
     <dialog
       ref={dialog}
-      className="update-dialog"
+      className="app-dialog update-dialog"
       aria-labelledby="update-title"
       onCancel={event => {
         event.preventDefault()
@@ -128,11 +128,11 @@ export function UpdateDialog({ update, onClose }: {
       <footer>
         <button type="button" disabled={openingDownload} onClick={onClose}>{t('update.later')}</button>
         {update.packages.length > 0 ? (
-          <button type="button" className="update-primary" disabled={openingDownload || !selected} onClick={() => void openDownload()}>
+          <button type="button" className="dialog-primary" disabled={openingDownload || !selected} onClick={() => void openDownload()}>
             {t(openingDownload ? 'update.openingDownload' : 'update.download')}
           </button>
         ) : (
-          <button type="button" className="update-primary" onClick={() => void window.api.openExternal(RELEASES_URL)}>
+          <button type="button" className="dialog-primary" onClick={() => void window.api.openExternal(RELEASES_URL)}>
             {t('update.openRelease')}
           </button>
         )}

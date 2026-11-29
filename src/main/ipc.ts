@@ -868,6 +868,19 @@ export function registerLocalProtocols(): void {
   })
 }
 
+function createExportWindow(format: 'pdf' | 'print'): BrowserWindow {
+  const window = new BrowserWindow({
+    show: false,
+    // The main process waits for fonts via JavaScript. The export protocol's
+    // CSP blocks scripts supplied by the document.
+    webPreferences: { sandbox: true, javascript: true, offscreen: format === 'pdf' }
+  })
+  window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
+  window.webContents.on('will-redirect', (event) => event.preventDefault())
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  return window
+}
+
 async function loadExportDocument(window: BrowserWindow, html: string): Promise<void> {
   const id = randomUUID()
   pendingExportDocuments.set(id, html)
@@ -1744,13 +1757,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     html = remote.html
     const warnings = [...routed.warnings, ...remote.warnings]
 
-    const pdfWindow = new BrowserWindow({
-      show: false,
-      // Page-authored scripts remain blocked by the export document's CSP.
-      // JavaScript stays enabled only so the main process can await
-      // `document.fonts.ready` before Chromium lays out the PDF.
-      webPreferences: { sandbox: true, offscreen: true, javascript: true }
-    })
+    const pdfWindow = createExportWindow('pdf')
     try {
       await loadExportDocument(pdfWindow, html)
       const data = await pdfWindow.webContents.printToPDF({
@@ -1780,10 +1787,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     const remote = await embedRemoteImages(routed.html)
     html = remote.html
     const warnings = [...routed.warnings, ...remote.warnings]
-    const printWindow = new BrowserWindow({
-      show: false,
-      webPreferences: { sandbox: true, javascript: false }
-    })
+    const printWindow = createExportWindow('print')
     try {
       await loadExportDocument(printWindow, html)
       await new Promise<void>((resolvePrint, rejectPrint) => {
