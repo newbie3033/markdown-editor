@@ -2351,7 +2351,7 @@ body.export-page .md-body {
     --outline-inset: clamp(4px, .8vw, 10px);
     --outline-tab: 4rem;
     --outline-width: min(13.5rem, 33vw);
-    --outline-rail: 20px;
+    --outline-close-size: 26px;
     --outline-motion: 360ms cubic-bezier(.22, .78, .22, 1);
   }
   body.export-page > .md-body {
@@ -2359,19 +2359,28 @@ body.export-page .md-body {
     padding-inline: var(--export-gutter);
   }
 
-  /* The drawer and the space it occupies follow the same curve, even on reversal. */
-  .export-outline, .export-outline + main { --drawer-size: var(--outline-tab); }
-  .export-outline[open], .export-outline[open] + main { --drawer-size: var(--outline-width); }
+  /* Resize the grid track so scroll anchoring can follow the reflowing text. */
+  body.export-page:has(> .export-outline) {
+    --drawer-size: var(--outline-tab);
+    --drawer-inset: var(--outline-inset);
+    display: grid;
+    grid-template-columns: calc(var(--drawer-inset) + var(--drawer-size)) minmax(0, 1fr);
+    transition: grid-template-columns var(--outline-motion);
+  }
+  body.export-page:has(> .export-outline[open]) {
+    --drawer-size: var(--outline-width);
+    --drawer-inset: calc(4 * var(--outline-inset));
+  }
   body.export-page > .export-outline + main {
-    margin-left: calc(var(--outline-inset) + var(--drawer-size));
-    transition: margin-left var(--outline-motion);
+    grid-column: 2;
+    margin-inline: 0;
   }
   .export-page > .export-outline {
     position: fixed;
     z-index: 2;
     inset-block: 0;
     margin-block: auto;
-    left: var(--outline-inset);
+    left: var(--drawer-inset);
     display: block;
     width: var(--drawer-size);
     height: 36px;
@@ -2380,7 +2389,7 @@ body.export-page .md-body {
     border-radius: 23px;
     background: var(--glass-bg-strong);
     box-shadow: 0 1px 4px rgb(0 0 0 / 5%);
-    transition: width var(--outline-motion), height var(--outline-motion),
+    transition: left var(--outline-motion), width var(--outline-motion), height var(--outline-motion),
       border-radius var(--outline-motion), box-shadow var(--outline-motion);
   }
   .export-page > .export-outline[open] {
@@ -2397,9 +2406,11 @@ body.export-page .md-body {
   }
   .export-outline > summary {
     position: absolute;
-    z-index: 1;
-    inset: 0 0 0 auto;
+    z-index: 2;
+    top: 0;
+    right: 0;
     width: calc(var(--outline-tab) - 2px);
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2407,11 +2418,16 @@ body.export-page .md-body {
     list-style: none;
     color: var(--text-secondary);
     cursor: pointer;
-    transition: width var(--outline-motion);
+    transition: top var(--outline-motion), right var(--outline-motion),
+      width var(--outline-motion), height var(--outline-motion);
   }
   .export-outline > summary::-webkit-details-marker { display: none; }
   .export-outline[open] > summary {
-    width: var(--outline-rail);
+    top: 13px;
+    right: 12px;
+    width: var(--outline-close-size);
+    height: var(--outline-close-size);
+    border-radius: var(--radius-sm);
   }
   .export-outline > summary > span {
     white-space: nowrap;
@@ -2432,9 +2448,9 @@ body.export-page .md-body {
   .export-outline[open] > summary::after { transform: translateX(1px) rotate(-135deg); }
   .export-outline > summary:hover { color: var(--accent); }
   .export-outline > summary:focus-visible { outline-offset: -3px; }
+  .export-outline[open] > summary:is(:hover, :focus-visible) { background: var(--bg-tertiary); }
   .export-outline nav {
     height: 100%;
-    margin-right: var(--outline-rail);
     padding: 10px 4px 8px;
     opacity: 0;
     pointer-events: none;
@@ -2446,6 +2462,19 @@ body.export-page .md-body {
     list-style: none;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scroll-padding-block-start: 2rem;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text-secondary) 25%, transparent) transparent;
+  }
+  .export-outline:is(:hover, :focus-within) ul {
+    scrollbar-color: color-mix(in srgb, var(--text-secondary) 50%, transparent) transparent;
+  }
+  .export-outline li:first-child {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    padding-inline-end: calc(var(--outline-close-size) + 10px);
+    background: var(--bg);
   }
   .export-outline li { anchor-scope: --outline-entry; }
   .export-outline a {
@@ -2473,7 +2502,7 @@ body.export-page .md-body {
     content: attr(aria-label);
     position: fixed;
     z-index: 2;
-    left: calc(var(--outline-inset) + 5px);
+    left: calc(var(--drawer-inset) + 5px);
     box-sizing: border-box;
     width: max-content;
     max-width: min(32rem, calc(100vw - 32px));
