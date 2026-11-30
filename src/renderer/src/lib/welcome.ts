@@ -86,7 +86,7 @@ const sections: Section[] = [
       {
         path: 'M3 5h17M6 10h14M6 15h14M3 20h17',
         en: ['Outline and reading position', 'Jump to a heading in either view. The source outline updates as you type, and switching files or views remembers your place.'],
-        zh: ['大纲与阅读位置', '点击标题即可在预览或源码中跳转。切换文档或视图时记住阅读位置，源码大纲也会随编辑更新。']
+        zh: ['目录与阅读位置', '点击标题即可在预览或源码中跳转。切换文档或视图时记住阅读位置，源码目录也会随编辑更新。']
       },
       {
         path: 'M9 15l6-6M9 7l2-2a5 5 0 0 1 7 7l-2 2m-1 3-2 2a5 5 0 0 1-7-7l2-2',
@@ -141,7 +141,7 @@ const sections: Section[] = [
       {
         path: 'M3 4h18v16H3zM8 4v16m8-16v16',
         en: ['Panel layout', 'Show or hide the file and outline panels independently. Drag an edge to resize or double-click it to reset. Panel settings persist across launches.'],
-        zh: ['侧栏布局', '文件侧栏和大纲可独立收起或展开。拖动边缘调整宽度，双击恢复默认宽度。下次启动会保留布局。']
+        zh: ['侧栏布局', '文件侧栏和目录可独立收起或展开。拖动边缘调整宽度，双击恢复默认宽度。下次启动会保留布局。']
       },
       {
         path: 'M12 2a10 10 0 1 0 10 10A8 8 0 0 1 12 2z',

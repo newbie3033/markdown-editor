@@ -2,6 +2,7 @@
 // Only runs when INKMARK_SELFTEST=1 is set; results are logged to stderr.
 
 import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, shell } from 'electron'
+import { once } from 'node:events'
 import { appendFileSync, existsSync, promises as fs, writeFileSync, writeSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { basename, join } from 'node:path'
@@ -1795,6 +1796,15 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
       return false
     })()`)) === true
     check('source outline updates on edit, supports Setext headings, and ignores fenced code and comments', liveSourceOutline)
+    const exportedOutline = await js(`(async () => {
+      const doc = new DOMParser().parseFromString(await window.__inkmarkBuildExportHtml(), 'text/html')
+      const links = Array.from(doc.querySelectorAll('details.export-outline[open] nav a'))
+      const headings = doc.querySelectorAll('main h1, main h2')
+      return links.length === 3 && headings.length === 3 && links.every((link, i) =>
+        link.textContent === ['同名标题', '同名标题', '实时标题'][i] &&
+        doc.getElementById(decodeURIComponent(link.hash.slice(1))) === headings[i])
+    })()`)
+    check('HTML outline links to each exported heading, including duplicate names', exportedOutline === true)
     win.webContents.send(IPC.menuAction, 'toggle-source')
     await sleep(300)
 
@@ -2200,8 +2210,9 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
           !html.includes('typed export secret'),
         `len=${html.length}, emptyParagraphs=${exportResult.emptyParagraphs ?? -1}`
       )
-      await js(`window.api.exportHtml('test-doc', ${JSON.stringify(html)}, ${JSON.stringify(join(TEST_DIR, 'docs', 'export-test.md'))})`)
-      const htmlFile = join(EXPORT_DIR, 'test-doc.html')
+      win.webContents.send(IPC.menuAction, 'export-html')
+      const htmlFile = join(EXPORT_DIR, 'export-test.html')
+      for (let i = 0; i < 100 && !existsSync(htmlFile); i++) await sleep(50)
       const htmlContent = await fs.readFile(htmlFile, 'utf8').catch(() => '')
       check(
         'export html embeds local image',
@@ -2221,6 +2232,35 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
           pdfBuf.subarray(0, 4).toString() === '%PDF',
         `len=${pdfBuf?.length ?? 0} header=${pdfBuf?.subarray(0, 8).toString() ?? ''}`
       )
+
+      // Exercise the print IPC and its real renderer, replacing only the
+      // native print dialog so the test never submits a printer job.
+      let reachedPrint = false
+      app.once('browser-window-created', (_event, printWindow) => {
+        const contents = printWindow.webContents
+        contents.print = async (_options, done) => {
+          reachedPrint = true
+          try {
+            const [ready, [navigation]] = await Promise.all([
+              contents.executeJavaScript(`(() => {
+                const ready = document.fonts.status === 'loaded' && document.title === 'Print test'
+                const popupBlocked = window.open('about:blank') === null
+                location.assign('/other-document')
+                return ready && popupBlocked
+              })()`, true),
+              once(contents, 'will-frame-navigate', { signal: AbortSignal.timeout(5000) })
+            ])
+            check('print waits for fonts and blocks document scripts, popups and navigation',
+              ready === true && navigation.defaultPrevented)
+            done?.(true, '')
+          } catch (error) {
+            done?.(false, String(error))
+          }
+        }
+      })
+      const printHtml = '<title>Print test</title><script>document.title = "Script ran"</script>'
+      await js(`window.api.exportPrint(${JSON.stringify(printHtml)}, null)`)
+      check('print reaches the native print call', reachedPrint)
 
       win.webContents.send(IPC.menuAction, 'export-word')
       const wordPath = join(EXPORT_DIR, 'export-test.docx')

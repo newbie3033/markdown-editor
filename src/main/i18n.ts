@@ -142,7 +142,7 @@ const messages = {
     'menu.toggleFileTree': '文件树',
     'menu.openRecent': '最近打开的文件',
     'menu.noRecentFiles': '暂无记录',
-    'menu.toggleOutline': '切换大纲',
+    'menu.toggleOutline': '切换目录',
     'menu.toggleSource': '切换源码模式',
     'menu.renderHtml': '渲染 HTML',
     'menu.theme': '主题',

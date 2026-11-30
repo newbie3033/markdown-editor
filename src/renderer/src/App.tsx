@@ -1030,8 +1030,10 @@ export default function App(): React.JSX.Element {
       return container.innerHTML
     }) ?? '', [])
 
-  const buildDocumentHtml = useCallback(() =>
-    buildHtmlDocument(documentBody(), title, renderHtml), [documentBody, renderHtml, title])
+  const buildDocumentHtml = useCallback((format: 'html' | 'print' = 'html') =>
+    buildHtmlDocument(documentBody(), title, renderHtml,
+      format === 'html' ? { label: t('outline.title'), lang } : undefined),
+    [documentBody, lang, renderHtml, t, title])
 
   const exportWord = useCallback(async () => {
     try {
@@ -1043,6 +1045,7 @@ export default function App(): React.JSX.Element {
   }, [documentBody, renderHtml, reportSaveError, t, title])
 
   const exportHtml = useCallback(async () => {
+    if (!editorRef.current) return
     try {
       const path = filePathRef.current
       await window.api.exportHtml(title, await buildDocumentHtml(), path)
@@ -1054,7 +1057,7 @@ export default function App(): React.JSX.Element {
   const exportPdf = useCallback(async () => {
     try {
       const path = filePathRef.current
-      await window.api.exportPdf(title, await buildDocumentHtml(), path)
+      await window.api.exportPdf(title, await buildDocumentHtml('print'), path)
     } catch (error) {
       await reportSaveError(t('error.exportFailed'), error)
     }
@@ -1063,7 +1066,7 @@ export default function App(): React.JSX.Element {
   const print = useCallback(async () => {
     try {
       const path = filePathRef.current
-      await window.api.exportPrint(await buildDocumentHtml(), path)
+      await window.api.exportPrint(await buildDocumentHtml('print'), path)
     } catch (error) {
       await reportSaveError(t('error.exportFailed'), error)
     }
