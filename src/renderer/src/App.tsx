@@ -5,7 +5,7 @@ import { DOMSerializer, type Node as ProseMirrorNode } from '@milkdown/prose/mod
 import { AllSelection } from '@milkdown/prose/state'
 import type { RemarkParser } from '@milkdown/kit/transformer'
 import { getMarkdown, getHTML, replaceAll as replaceAllRaw } from '@milkdown/kit/utils'
-import { DEFAULT_MERMAID_STYLE, DEFAULT_RENDER_HTML, isMermaidStyle, type FileVersion, type MenuAction, type SearchFlags, type ThemePreference, type UpdateInfo } from '../../shared/ipc'
+import { DEFAULT_MERMAID_STYLE, DEFAULT_RENDER_HTML, isMermaidStyle, type FileVersion, type MenuAction, type SearchFlags, type SearchReplacement, type ThemePreference, type UpdateInfo } from '../../shared/ipc'
 const MarkdownEditor = lazy(() =>
   import('./components/MarkdownEditor').then((module) => ({ default: module.MarkdownEditor }))
 )
@@ -185,6 +185,11 @@ export default function App(): React.JSX.Element {
 
   const stats = useMemo(() => computeStats(analysisMarkdown), [analysisMarkdown])
   const sourceMarkdown = sourceMode ? markdown : null
+  const searchDraft = useMemo(
+    () => dirty && filePath && (openFiles.includes(filePath) || folders.some(folder => isInFolder(filePath, folder.path)))
+      ? { path: filePath, content: markdown } : undefined,
+    [dirty, filePath, folders, markdown, openFiles]
+  )
   const sourceText = useMemo(() => normalizeTextareaLineEndings(sourceMarkdown ?? ''), [sourceMarkdown])
   const outlineMarkdown = sourceMode && showOutline ? analysisMarkdown : null
   const sourceHeadings = useMemo(() => sourceParser && outlineMarkdown !== null
@@ -899,20 +904,24 @@ export default function App(): React.JSX.Element {
   const openSearchResult = useCallback(
     async (path: string, matchIndex: number, query: string, flags: SearchFlags = {}) => {
       try {
-        if (!(await confirmBeforeReplace())) return
-        const result = await window.api.readFile(path)
-        const load = await loadDocument(result.path, result.content, result.version)
-        if (!load || matchIndex < 0) return
+        if (filePathRef.current !== path) {
+          if (!(await confirmBeforeReplace())) return
+          const result = await window.api.readFile(path)
+          if (!await loadDocument(result.path, result.content, result.version)) return
+        }
+        if (matchIndex < 0) return
+        const load = documentLoadRef.current
 
         const textarea = textareaRef.current
+        const source = textarea?.value
         const editor = editorRef.current
         const doc = getEditorDocument(editor)
-        const matches = textarea
-          ? await findInStringAsync(textarea.value, query, flags)
+        const matches = source !== undefined
+          ? await findInStringAsync(source, query, flags)
           : doc ? await findTextMatchesAsync(doc, query, flags) : []
         const match = matches[matchIndex] ?? matches[matches.length - 1]
-        if (!match || documentLoadRef.current !== load || filePathRef.current !== result.path ||
-          textareaRef.current !== textarea || markdownRef.current !== result.content) return
+        if (!match || documentLoadRef.current !== load || filePathRef.current !== path ||
+          textareaRef.current !== textarea || textarea?.value !== source) return
         if (textarea) jumpToSourcePosition(textarea, match.from, match.to)
         else if (editor && getEditorDocument(editorRef.current) === doc) selectMatch(editor, match)
       } catch (error) {
@@ -922,6 +931,44 @@ export default function App(): React.JSX.Element {
     },
     [confirmBeforeReplace, loadDocument, reportSaveError, t]
   )
+
+  const replaceSearchResult = useCallback((request: SearchReplacement): Promise<number> => {
+    const run = saveQueueRef.current.then(async () => {
+      const { path } = request
+      const activeContent = () => filePathRef.current === path ? getActiveContent() : undefined
+      const before = activeContent()
+      const draft = before !== cleanContentRef.current ? before : undefined
+      const updated = await window.api.prepareReplacement(request, draft)
+      if (readOnlyRef.current) throw new Error(t('status.readOnly'))
+      if (!updated || activeContent() !== before || (before !== undefined && compositionStart.current !== null)) {
+        throw new Error(t('search.changed'))
+      }
+      if (!updated.count) return 0
+      if (draft !== undefined) {
+        // Preserve all other unsaved edits and the document's normal save workflow.
+        setDocumentContent(updated.content)
+        setDirty(updated.content !== cleanContentRef.current)
+        scheduleRecoveryDraft()
+        return updated.count
+      }
+
+      if (!updated.version || (before !== undefined && !sameFileVersion(fileVersionRef.current, updated.version))) {
+        throw new Error(t('search.changed'))
+      }
+      const saved = await window.api.writeFile(path, updated.content, updated.version)
+      if (saved.conflict || !saved.version) throw new Error(t('search.changed'))
+      if (before !== undefined && activeContent() === before &&
+          sameFileVersion(fileVersionRef.current, updated.version) && compositionStart.current === null) {
+        fileVersionRef.current = saved.version
+        cleanContentRef.current = updated.content
+        setDocumentContent(updated.content)
+        setDirty(false)
+      }
+      return updated.count
+    })
+    saveQueueRef.current = run.then(() => undefined, () => undefined)
+    return run
+  }, [getActiveContent, scheduleRecoveryDraft, setDocumentContent, t])
 
   const handleExternalFileChange = useCallback(async () => {
     const path = filePathRef.current
@@ -1593,6 +1640,9 @@ export default function App(): React.JSX.Element {
           onOpenSearchResult={(path, index, query, flags) =>
             void openSearchResult(path, index, query, flags)}
           onSearchError={reportOpenError}
+          searchDraft={searchDraft}
+          readOnly={readOnly}
+          onReplaceResult={replaceSearchResult}
         />
       )}
 
