@@ -110,8 +110,8 @@ const sections: Section[] = [
       },
       {
         path: 'M3 18V5h7l2 2h8v3M21 21l-4-4m1-3a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
-        en: ['Search across files', 'Press `Ctrl+Shift+F` to search file names and contents across all open folders. Click a text match to open the file at that passage.'],
-        zh: ['跨文件搜索', '用 `Ctrl+Shift+F` 同时查找所有已打开文件夹里的文件名和正文，点击正文结果直接定位到匹配处。']
+        en: ['Search across files', 'Press `Ctrl+Shift+F` to search file names and contents across files and folders in the sidebar. Click a match to jump to it, or expand Replace to change text at one match, in one file, or across all results.'],
+        zh: ['跨文件搜索', '用 `Ctrl+Shift+F` 搜索侧边栏中单独打开的文件和文件夹里的文件名及正文。点击正文结果可定位到匹配处，展开「替换」可替换单处、单个文件或全部结果中的正文。']
       }
     ]
   },

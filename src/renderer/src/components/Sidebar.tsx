@@ -1,4 +1,5 @@
-import type { FileEntry, SearchFlags } from '../../../shared/ipc'
+import { useMemo } from 'react'
+import type { FileEntry, SearchFileOptions, SearchFlags, SearchReplacement } from '../../../shared/ipc'
 import { useI18n } from '../lib/i18n'
 import { fileNameFromPath } from '../lib/markdown'
 import { FileTree } from './FileTree'
@@ -27,10 +28,18 @@ interface SidebarProps {
   onCloseFile: (path: string) => void
   onOpenSearchResult: (path: string, matchIndex: number, query: string, flags: SearchFlags) => void
   onSearchError: (error: unknown) => void
+  searchDraft: SearchFileOptions['draft']
+  readOnly: boolean
+  onReplaceResult: (request: SearchReplacement) => Promise<number>
 }
 
 export function Sidebar(props: SidebarProps): React.JSX.Element {
   const { t } = useI18n()
+  const searchActive = props.tab === 'search'
+  const searchPaths = useMemo(
+    () => [...props.openFiles, ...props.folders.map(folder => folder.path)],
+    [props.openFiles, props.folders]
+  )
   const folderName = (path: string): string => path.split(/[\\/]/).pop() ?? path
 
   return (
@@ -43,14 +52,14 @@ export function Sidebar(props: SidebarProps): React.JSX.Element {
           {t('tabs.files')}
         </button>
         <button
-          className={`tab${props.tab === 'search' ? ' active' : ''}`}
+          className={`tab${searchActive ? ' active' : ''}`}
           onClick={() => props.onTabChange('search')}
         >
           {t('tabs.search')}
         </button>
       </div>
 
-      {props.tab === 'files' ? (
+      {!searchActive && (
         <>
           <div className="sidebar-toolbar">
             <button className="open-folder-btn" onClick={props.onOpenFolder}>
@@ -118,13 +127,16 @@ export function Sidebar(props: SidebarProps): React.JSX.Element {
             )}
           </div>
         </>
-      ) : (
-        <SearchPanel
-          folderPaths={props.folders.map((f) => f.path)}
-          onOpenResult={props.onOpenSearchResult}
-          onError={props.onSearchError}
-        />
       )}
+      <SearchPanel
+        active={searchActive}
+        searchPaths={searchPaths}
+        draft={props.searchDraft}
+        readOnly={props.readOnly}
+        onReplaceResult={props.onReplaceResult}
+        onOpenResult={props.onOpenSearchResult}
+        onError={props.onSearchError}
+      />
       <div
         className="resize-handle right"
         onMouseDown={(event) => props.onResizeStart(event, 1)}

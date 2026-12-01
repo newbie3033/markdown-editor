@@ -28,6 +28,12 @@ import {
   IPC,
   REPOSITORY_URL,
   compileSearchRegex,
+  getMatchCase,
+  applyMatchCase,
+  SEARCH_PAGE_SIZE,
+  type PreparedReplacement,
+  type SearchFileOptions,
+  type SearchReplacement,
   type FileEntry,
   type FileResult,
   type FileSearchResult,
@@ -40,7 +46,6 @@ import {
   type SaveImageResult,
   isMermaidStyle,
   type SaveResult,
-  type SearchMatch,
   type SearchFlags,
   type RegexTextSegment,
   type StorageCategory,
@@ -59,7 +64,6 @@ const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mdw
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif'])
 
 const MAX_SEARCH_FILES = 300
-const MAX_MATCHES_PER_FILE = 60
 const MAX_IN_DOCUMENT_MATCHES = 10_000
 const REGEX_TIMEOUT_MS = 1_000
 const MAX_TREE_ENTRIES = 5000
@@ -389,18 +393,23 @@ function toFileVersion(
   return { mtimeMs: stat.mtimeMs, size: stat.size, sha256: hash, utf8Bom }
 }
 
-async function readDocument(path: string): Promise<ReadFileResult> {
+async function readDocumentSnapshot(path: string, limit: number): Promise<ReadFileResult> {
   const handle = await fs.open(path, 'r')
   try {
-    const { data, stat } = await readHandleSnapshot(handle, MAX_OPEN_FILE_BYTES)
+    const { data, stat } = await readHandleSnapshot(handle, limit)
     const decoded = decodeUtf8Document(data)
     const version = toFileVersion(stat, sha256(data), decoded.utf8Bom)
     const content = decoded.content
-    grantReferencedImages(path, content)
     return { path, content, version }
   } finally {
     await handle.close()
   }
+}
+
+async function readDocument(path: string): Promise<ReadFileResult> {
+  const result = await readDocumentSnapshot(path, MAX_OPEN_FILE_BYTES)
+  grantReferencedImages(path, result.content)
+  return result
 }
 
 class FileConflictError extends Error {}
@@ -550,27 +559,21 @@ function isRecoveryDraft(value: unknown): value is RecoveryDraft {
   )
 }
 
-const REGEX_WORKER_SOURCE = String.raw`
+const SEARCH_WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads')
+const getMatchCase = (${getMatchCase.toString()})
+const applyMatchCase = (${applyMatchCase.toString()})
 
-function makeRegex(query, flags) {
-  let pattern = query.trim()
-  if (flags.wholeWord) {
-    pattern = '(?<![\\p{L}\\p{N}_])(?:' + pattern + ')(?![\\p{L}\\p{N}_])'
-  }
-  const parts = ['g', 'm', 'u']
-  if (!flags.caseSensitive) parts.push('i')
-  return new RegExp(pattern, parts.join(''))
+function makeRegex() {
+  return new RegExp(workerData.source, workerData.modifiers)
 }
 
 function ranges() {
   const output = []
   for (const segment of workerData.segments) {
-    const regex = makeRegex(workerData.query, workerData.flags)
-    let match
-    while (output.length < workerData.maxMatches && (match = regex.exec(segment.text)) !== null) {
+    for (const match of segment.text.matchAll(makeRegex())) {
       output.push({ from: segment.offset + match.index, to: segment.offset + match.index + match[0].length })
-      if (match[0].length === 0) regex.lastIndex += 1
+      if (output.length >= workerData.maxMatches) break
     }
     if (output.length >= workerData.maxMatches) break
   }
@@ -580,70 +583,91 @@ function ranges() {
 function files() {
   const output = []
   for (const file of workerData.files) {
-    const nameMatch = makeRegex(workerData.query, workerData.flags).test(file.name)
-    const regex = makeRegex(workerData.query, workerData.flags)
+    const nameMatch = makeRegex().test(file.name)
     const matches = []
     let totalMatches = 0
     let line = 1
     let lineStart = 0
-    let scanIndex = 0
-    let match
-    while (totalMatches < workerData.maxDocumentMatches && (match = regex.exec(file.content)) !== null) {
-      if (matches.length < workerData.maxMatchesPerFile) {
-        const index = match.index
-        while (scanIndex < index) {
-          const newline = file.content.indexOf('\n', scanIndex)
-          if (newline === -1 || newline >= index) break
-          line += 1
-          lineStart = newline + 1
-          scanIndex = newline + 1
-        }
-        scanIndex = index
-        let lineEnd = file.content.indexOf('\n', index)
-        if (lineEnd === -1) lineEnd = file.content.length
-        matches.push({
-          line,
-          text: file.content.slice(lineStart, lineEnd).trim().slice(0, 120),
-          globalIndex: totalMatches
-        })
+    let nextLine = file.content.indexOf('\n')
+    for (const match of file.content.matchAll(makeRegex())) {
+      const index = totalMatches++
+      if (index < file.offset || matches.length >= workerData.pageSize) continue
+      while (nextLine !== -1 && nextLine < match.index) {
+        line += 1
+        lineStart = nextLine + 1
+        nextLine = file.content.indexOf('\n', lineStart)
       }
-      totalMatches += 1
-      if (match[0].length === 0) regex.lastIndex += 1
+      const start = Math.max(lineStart, match.index - 12)
+      const end = Math.min(nextLine === -1 ? file.content.length : nextLine, start + 120)
+      matches.push({
+        line, text: file.content.slice(start, end), globalIndex: index, matchCase: getMatchCase(match[0]),
+        highlightStart: match.index - start, highlightEnd: Math.min(end, match.index + match[0].length) - start
+      })
     }
-    if (nameMatch || matches.length > 0) {
-      output.push({ path: file.path, name: file.name, nameMatch, totalMatches, matches })
+    if (nameMatch || totalMatches > 0) {
+      output.push({ path: file.path, name: file.name, contentHash: file.contentHash, nameMatch, totalMatches, matches })
     }
   }
   return output
 }
 
-try {
-  parentPort.postMessage(workerData.kind === 'ranges' ? ranges() : files())
-} catch (error) {
-  throw error
+function replaceContent() {
+  const { content, replacement, matchIndex, maxLength } = workerData
+  let index = 0
+  let count = 0
+  let cursor = 0
+  let size = content.length
+  const chunks = []
+  let chunk = ''
+  for (const match of content.matchAll(makeRegex())) {
+    if (matchIndex !== undefined && index++ !== matchIndex) continue
+    const text = workerData.preserveCase ? applyMatchCase(replacement, getMatchCase(match[0])) : replacement
+    if (match[0] === text) {
+      if (matchIndex !== undefined) break
+      continue
+    }
+    size += text.length - match[0].length
+    if (size > maxLength) throw new Error('Replacement result is too large')
+    chunk += content.slice(cursor, match.index) + text
+    cursor = match.index + match[0].length
+    count += 1
+    if (matchIndex !== undefined) break
+    if (count % 1024 === 0) {
+      chunks.push(chunk)
+      chunk = ''
+    }
+  }
+  chunks.push(chunk, content.slice(cursor))
+  return { content: chunks.join(''), count }
 }
+
+const result = workerData.kind === 'ranges' ? ranges()
+  : workerData.kind === 'replace' ? replaceContent() : files()
+parentPort.postMessage(result)
 `
 
-function runRegexWorker<Result>(workerData: Record<string, unknown>): Promise<Result> {
+function runSearchWorker<Result>(regex: RegExp, flags: SearchFlags, data: Record<string, unknown>): Promise<Result> {
   return new Promise((resolveWorker, rejectWorker) => {
-    const worker = new Worker(REGEX_WORKER_SOURCE, { eval: true, workerData })
+    const worker = new Worker(SEARCH_WORKER_SOURCE, {
+      eval: true, workerData: { ...data, source: regex.source, modifiers: regex.flags }
+    })
     let settled = false
     const finish = (callback: () => void): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       callback()
     }
-    const timer = setTimeout(() => {
+    const timer = flags.regex ? setTimeout(() => {
       finish(() => {
         void worker.terminate()
         rejectWorker(new Error('Regular expression search timed out'))
       })
-    }, REGEX_TIMEOUT_MS)
+    }, REGEX_TIMEOUT_MS) : undefined
     worker.once('message', (result: Result) => finish(() => resolveWorker(result)))
     worker.once('error', (error) => finish(() => rejectWorker(error)))
     worker.once('exit', (code) => {
-      if (code !== 0) finish(() => rejectWorker(new Error('Regular expression worker stopped')))
+      finish(() => rejectWorker(new Error(`Search worker exited before returning a result (${code})`)))
     })
   })
 }
@@ -653,7 +677,8 @@ async function findRegexMatches(
   query: string,
   flags: SearchFlags
 ): Promise<TextRange[]> {
-  if (!flags.regex || !compileSearchRegex(query, flags)) return []
+  const regex = compileSearchRegex(query, flags)
+  if (!flags.regex || !regex) return []
   if (!Array.isArray(segments) || segments.length > MAX_IN_DOCUMENT_MATCHES) {
     throw new TypeError('Invalid search segments')
   }
@@ -669,11 +694,9 @@ async function findRegexMatches(
     totalBytes += Buffer.byteLength(segment.text)
     if (totalBytes > MAX_OPEN_FILE_BYTES) throw new Error('Search document is too large')
   }
-  return runRegexWorker<TextRange[]>({
+  return runSearchWorker<TextRange[]>(regex, flags, {
     kind: 'ranges',
     segments,
-    query: query.trim(),
-    flags,
     maxMatches: MAX_IN_DOCUMENT_MATCHES
   })
 }
@@ -704,85 +727,63 @@ async function collectMarkdownFiles(
 }
 
 async function searchFiles(
-  folderPath: string,
+  targetPath: string,
   query: string,
-  flags: SearchFlags = {}
+  flags: SearchFlags = {},
+  options: SearchFileOptions = {}
 ): Promise<FileSearchResult[]> {
   const regex = compileSearchRegex(query, flags)
   if (!regex) return []
+  const draft = options.draft
+  if (draft) assertTextPayload(draft.content, 'editor content')
 
-  const files: string[] = []
-  await collectMarkdownFiles(folderPath, 0, files)
-
-  if (flags.regex) {
-    const workerFiles: Array<{ path: string; name: string; content: string }> = []
-    let searchedBytes = 0
-    for (const file of files) {
-      try {
-        const stat = await fs.stat(file)
-        if (stat.size > MAX_SEARCH_FILE_BYTES || searchedBytes + stat.size > MAX_SEARCH_TOTAL_BYTES) {
-          continue
-        }
-        const content = await readUtf8(file)
-        searchedBytes += Buffer.byteLength(content)
-        workerFiles.push({ path: file, name: basename(file), content })
-      } catch {
-        // Skip unreadable and non-UTF-8 files.
-      }
-    }
-    return runRegexWorker<FileSearchResult[]>({
-      kind: 'files',
-      files: workerFiles,
-      query: query.trim(),
-      flags,
-      maxMatchesPerFile: MAX_MATCHES_PER_FILE,
-      maxDocumentMatches: MAX_IN_DOCUMENT_MATCHES
-    })
+  const paths: string[] = []
+  const target = await fs.stat(targetPath).catch(() => null)
+  if (target?.isDirectory()) {
+    if (!Array.from(grantedDirectories).some(root => isWithin(targetPath, root))) return []
+    await collectMarkdownFiles(targetPath, 0, paths)
+  } else if (target?.isFile() && isMarkdown(targetPath)) {
+    paths.push(targetPath)
   }
-
-  const results: FileSearchResult[] = []
+  const files = []
   let searchedBytes = 0
-  for (const file of files) {
-    const name = basename(file)
-    const nameRegex = compileSearchRegex(query, flags)
-    const nameMatch = nameRegex?.test(name) ?? false
-    let content = ''
+  for (const path of paths) {
     try {
-      const stat = await fs.stat(file)
-      if (stat.size > MAX_SEARCH_FILE_BYTES || searchedBytes + stat.size > MAX_SEARCH_TOTAL_BYTES) {
-        continue
-      }
-      searchedBytes += stat.size
-      content = await readUtf8(file)
+      const size = draft?.path === path ? Buffer.byteLength(draft.content) : (await fs.stat(path)).size
+      if (size > MAX_SEARCH_FILE_BYTES || searchedBytes + size > MAX_SEARCH_TOTAL_BYTES) continue
+      const content = draft?.path === path ? draft.content : await readUtf8(path)
+      searchedBytes += size
+      files.push({ path, name: basename(path), content, contentHash: sha256(content), offset: options.offsets?.[path] ?? 0 })
     } catch {
       // Skip unreadable files.
     }
-    const matches: SearchMatch[] = []
-    const contentRegex = compileSearchRegex(query, flags)
-    let globalIndex = 0
-    let execResult: RegExpExecArray | null
-    while (
-      contentRegex &&
-      matches.length < MAX_MATCHES_PER_FILE &&
-      (execResult = contentRegex.exec(content)) !== null
-    ) {
-      const index = execResult.index
-      const lineStart = content.lastIndexOf('\n', index) + 1
-      let lineEnd = content.indexOf('\n', index)
-      if (lineEnd === -1) lineEnd = content.length
-      const lineText = content.slice(lineStart, lineEnd).trim().slice(0, 120)
-      const line = content.slice(0, index).split('\n').length
-      matches.push({ line, text: lineText, globalIndex })
-      globalIndex += 1
-      // Guard against zero-length matches (e.g. `x*`) looping forever.
-      if (execResult[0].length === 0) contentRegex.lastIndex += 1
-    }
-    if (nameMatch || matches.length > 0) {
-      results.push({ path: file, name, nameMatch, totalMatches: globalIndex, matches })
-      if (results.length >= MAX_SEARCH_FILES) break
-    }
   }
-  return results
+  if (!files.length) return []
+  return runSearchWorker(regex, flags, { kind: 'files', files, pageSize: SEARCH_PAGE_SIZE })
+}
+
+// A search result identifies the exact text it was computed from. A changed
+// snapshot must be searched again before any occurrence can be replaced.
+async function prepareReplacement(request: SearchReplacement, draft?: string): Promise<PreparedReplacement | null> {
+  const path = assertPathAccess(request.path)
+  const { query, flags, replacement, matchIndex } = request
+  if (!isMarkdown(path) || typeof query !== 'string' || !flags || typeof flags !== 'object' ||
+      (matchIndex !== undefined && (!Number.isSafeInteger(matchIndex) || matchIndex < 0))) {
+    throw new TypeError('Invalid replacement request')
+  }
+  assertTextPayload(replacement, 'replacement')
+  const regex = compileSearchRegex(query, flags)
+  if (!regex) return null
+  const { content, version } = draft === undefined
+    ? await readDocumentSnapshot(path, MAX_SEARCH_FILE_BYTES)
+    : { content: assertTextPayload(draft, 'editor content', MAX_SEARCH_FILE_BYTES), version: undefined }
+  if (sha256(content) !== request.contentHash) return null
+  const result = await runSearchWorker<PreparedReplacement>(regex, flags, {
+    kind: 'replace', content, replacement, matchIndex, preserveCase: request.preserveCase === true,
+    maxLength: MAX_OPEN_FILE_BYTES
+  })
+  assertTextPayload(result.content, 'document')
+  return { ...result, version }
 }
 
 async function listMarkdownRecursive(
@@ -1834,12 +1835,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
 
   handle(
     IPC.searchFiles,
-    async (_event, folderPath: string, query: string, flags: SearchFlags = {}): Promise<FileSearchResult[]> => {
+    async (_event, targetPath: string, query: string, flags: SearchFlags = {}, options?: SearchFileOptions): Promise<FileSearchResult[]> => {
       if (typeof query !== 'string' || !flags || typeof flags !== 'object') {
         throw new TypeError('Invalid search request')
       }
-      return searchFiles(assertPathAccess(folderPath), query, flags)
+      return searchFiles(assertPathAccess(targetPath), query, flags, options)
     }
+  )
+
+  handle(IPC.prepareReplacement, (_event, request: SearchReplacement, draft?: string) =>
+    prepareReplacement(request, draft)
   )
 
   handle(

@@ -123,18 +123,68 @@ export interface DroppedPathResult {
 export interface SearchMatch {
   /** 1-based line number. */
   line: number
-  /** Trimmed, truncated line text around the match. */
+  /** Line excerpt and the portion to highlight within it. */
   text: string
+  highlightStart: number
+  highlightEnd: number
+  matchCase: MatchCase
   /** Index of this match within the file (0-based, in document order). */
   globalIndex: number
+}
+
+export type MatchCase = 'upper' | 'lower' | 'initial' | 'mixed'
+
+export function getMatchCase(text: string): MatchCase {
+  const upper = text.toUpperCase()
+  const lower = text.toLowerCase()
+  if (upper === lower) return 'mixed'
+  if (text === upper) return 'upper'
+  if (text === lower) return 'lower'
+  if (/^\p{Lu}[^\p{Lu}]*$/u.test(text)) return 'initial'
+  return 'mixed'
+}
+
+export function applyMatchCase(text: string, matchCase: MatchCase): string {
+  switch (matchCase) {
+    case 'upper': return text.toUpperCase()
+    case 'lower': return text.toLowerCase()
+    case 'initial': return text.replace(/^\p{L}/u, letter => letter.toUpperCase())
+    default: return text
+  }
 }
 
 export interface FileSearchResult {
   path: string
   name: string
   nameMatch: boolean
+  contentHash: string
   totalMatches: number
   matches: SearchMatch[]
+}
+
+export const SEARCH_PAGE_SIZE = 15
+
+export interface SearchFileOptions {
+  draft?: { path: string; content: string }
+  offsets?: Record<string, number>
+}
+
+export interface SearchReplacement {
+  path: string
+  contentHash: string
+  query: string
+  flags: SearchFlags
+  replacement: string
+  preserveCase?: boolean
+  /** Omit to replace every occurrence in this file. */
+  matchIndex?: number
+}
+
+export interface PreparedReplacement {
+  content: string
+  count: number
+  /** Present when the replacement was prepared from disk. */
+  version?: FileVersion
 }
 
 export interface RegexTextSegment {
@@ -288,6 +338,7 @@ export const IPC = {
   loadRemoteImage: 'image:load-remote',
   pickImage: 'image:pick',
   searchFiles: 'search:files',
+  prepareReplacement: 'search:prepare-replacement',
   findRegexMatches: 'search:regex-matches',
   releaseDocumentAccess: 'file:release-access',
   releaseDirectoryAccess: 'folder:release-access',
@@ -376,7 +427,8 @@ export interface InkMarkApi {
   saveImage(payload: SaveImagePayload): Promise<SaveImageResult | null>
   loadRemoteImage(url: string): Promise<RemoteImageResult>
   pickImage(): Promise<PickImageResult>
-  searchFiles(folderPath: string, query: string, flags?: SearchFlags): Promise<FileSearchResult[]>
+  searchFiles(targetPath: string, query: string, flags?: SearchFlags, options?: SearchFileOptions): Promise<FileSearchResult[]>
+  prepareReplacement(request: SearchReplacement, draft?: string): Promise<PreparedReplacement | null>
   findRegexMatches(segments: RegexTextSegment[], query: string, flags?: SearchFlags): Promise<TextRange[]>
   releaseDocumentAccess(path: string): Promise<void>
   releaseDirectoryAccess(path: string): Promise<void>

@@ -1095,6 +1095,33 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
     // 11. UI flow: open the folder in the app, switch to the search tab, type a
     // query, click a match → opens the file and jumps to the match.
     const originalShowOpen = dialog.showOpenDialog.bind(dialog)
+    const looseSearchPath = join(TEST_DIR, 'sidebar-standalone.md')
+    await fs.writeFile(looseSearchPath, 'hello from a standalone file')
+    const setSearchInput = async (selector: string, value: string): Promise<void> => {
+      await js(`(() => {
+        const input = document.querySelector(${JSON.stringify(selector)})
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)})
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })()`)
+    }
+    dialog.showOpenDialog = (async () => ({
+      canceled: false,
+      filePaths: [looseSearchPath]
+    })) as typeof dialog.showOpenDialog
+    try {
+      win.webContents.send(IPC.menuAction, 'close-folder')
+      win.webContents.send(IPC.menuAction, 'open')
+      await sleep(500)
+      win.webContents.send(IPC.menuAction, 'search-folder')
+      await sleep(300)
+      await setSearchInput('.search-input', 'standalone file')
+      await sleep(600)
+      const looseMatches = await js(`Array.from(document.querySelectorAll('.search-file-name'), row => row.textContent)`)
+      check('sidebar searches a standalone file without opening a folder',
+        JSON.stringify(looseMatches) === JSON.stringify(['sidebar-standalone.md']))
+    } finally {
+      dialog.showOpenDialog = originalShowOpen
+    }
     dialog.showOpenDialog = (async () => ({
       canceled: false,
       filePaths: [`${TEST_DIR}/docs`]
@@ -1107,6 +1134,152 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
     }
     win.webContents.send(IPC.menuAction, 'search-folder')
     await sleep(400)
+    const replaceFile = join(TEST_DIR, 'docs', 'sidebar-token.md')
+    const nameOnlyFile = join(TEST_DIR, 'docs', 'sidebar-token-name.md')
+    const otherFile = join(TEST_DIR, 'docs', 'replace-other.md')
+    const staleFile = join(TEST_DIR, 'docs', 'replace-stale.md')
+    const token = 'sidebar-token'
+    const repeated = Array.from({ length: 70 }, (_, n) => token + n)
+    const documentText = (words: string[]): string => '\uFEFF# Results\r\n' + words.join(' ') + '\r\n'
+    await fs.writeFile(replaceFile, documentText(repeated))
+    await fs.writeFile(nameOnlyFile, 'name only\n')
+    await fs.writeFile(otherFile, token + ' / ' + token)
+    await fs.writeFile(staleFile, token)
+
+    const clickSearch = async (selector: string): Promise<void> => {
+      for (let i = 0; i < 50; i++) {
+        if (await js(`(() => {
+          const button = document.querySelector(${JSON.stringify(selector)})
+          if (!button || button.matches(':disabled')) return false
+          button.click()
+          return true
+        })()`)) return
+        await sleep(100)
+      }
+      throw new Error('Missing search control: ' + selector)
+    }
+    const targetRow = `.search-file:has([title="${replaceFile}"])`
+    await setSearchInput('.search-input', 'sidebar-refresh-test')
+    await setSearchInput('.search-replacement input', 'replacement preview')
+    await clickSearch('.search-options .mode-btn:first-child')
+    await clickSearch('.sidebar-tabs .tab:first-child')
+    const searchHidden = await js(`getComputedStyle(document.querySelector('.search-panel')).display === 'none'`)
+    await clickSearch('.sidebar-tabs .tab:nth-child(2)')
+    check('sidebar keeps search inputs and options when switching tabs', searchHidden === true &&
+      (await js(`document.querySelector('.search-input').value === 'sidebar-refresh-test' &&
+        document.querySelector('.search-replacement input').value === 'replacement preview' &&
+        document.querySelector('.search-options .mode-btn:first-child').getAttribute('aria-pressed') === 'true'`)) === true)
+    await sleep(600)
+    const refreshedPath = join(TEST_DIR, 'docs', 'refresh-search.md')
+    await fs.writeFile(refreshedPath, 'sidebar-refresh-test')
+    await clickSearch('.refresh-search')
+    await sleep(600)
+    check('sidebar refresh reruns the current query for new files',
+      (await js(`document.querySelector('.search-input').value === 'sidebar-refresh-test' &&
+        Array.from(document.querySelectorAll('.search-file-name')).some(name => name.textContent === 'refresh-search.md')`)) === true)
+    await clickSearch('.search-options .mode-btn:first-child')
+    const searchLayout = await js(`(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect()
+      const sidebar = document.querySelector('.sidebar')
+      const originalWidth = sidebar.style.width
+      sidebar.style.width = '160px'
+      const fitsNarrowSidebar = box('.search-input').width >= 36 &&
+        box('.search-mode-toggle').right <= box('.search-options').right &&
+        box('.refresh-search').right <= box('.search-bar').right &&
+        box('.search-replacement .replace-all').right <= box('.search-bar').right
+      sidebar.style.width = originalWidth
+      const toggle = box('.search-disclosure')
+      const search = box('.search-options')
+      const options = box('.search-mode-toggle')
+      const field = box('.search-replacement .search-field')
+      const preserve = box('.preserve-case')
+      const all = box('.search-replacement .replace-all')
+      const refresh = box('.refresh-search')
+      return fitsNarrowSidebar && toggle.right <= search.left && toggle.top <= search.top && toggle.bottom >= field.bottom &&
+        search.left === field.left && search.bottom < field.top && options.right <= search.right &&
+        options.top >= search.top && options.bottom <= search.bottom && preserve.right <= field.right &&
+        preserve.top >= field.top && preserve.bottom <= field.bottom && field.right < all.left &&
+        search.right === field.right && search.right < refresh.left &&
+        refresh.left === all.left && refresh.right === all.right && refresh.bottom < all.top
+    })()`)
+    check('sidebar search and replacement controls align in two rows', searchLayout === true)
+    await clickSearch('.search-disclosure')
+    check('sidebar disclosure collapses the replacement row',
+      (await js(`!document.querySelector('.search-replacement') && document.querySelector('.search-disclosure').getAttribute('aria-expanded') === 'false'`)) === true)
+    await clickSearch('.search-disclosure')
+    await setSearchInput('.search-input', token)
+    await setSearchInput('.search-replacement input', '$&')
+    await clickSearch(targetRow + ' .search-file-header')
+    await sleep(400)
+    await clickSearch(targetRow + ' .search-pagination button:last-child')
+    await clickSearch(targetRow + ' .replace-hit')
+    await sleep(600)
+    const afterOne = [...repeated]
+    afterOne[15] = '$&15'
+    check('sidebar replaces the selected occurrence on a later page', await fs.readFile(replaceFile, 'utf8') === documentText(afterOne))
+    await clickSearch(targetRow + ' .replace-file')
+    await sleep(600)
+    check('sidebar replaces the full file beyond the preview, preserving BOM and CRLF',
+      await fs.readFile(replaceFile, 'utf8') === documentText(repeated.map((_, n) => '$&' + n)) &&
+      await fs.readFile(otherFile, 'utf8') === token + ' / ' + token &&
+      (await js(`window.__inkmarkGetMarkdown().includes('$&69')`)) === true)
+
+    // Replace-all can finish other files when one result has become stale.
+    await fs.writeFile(staleFile, 'external edit ' + token)
+    await setSearchInput('.search-replacement input', '')
+    await clickSearch('.search-replacement .replace-all')
+    await sleep(800)
+    check('sidebar replace-all deletes content, preserves filenames and reports a changed file',
+      await fs.readFile(otherFile, 'utf8') === ' / ' &&
+      await fs.readFile(nameOnlyFile, 'utf8') === 'name only\n' &&
+      await fs.readFile(staleFile, 'utf8') === 'external edit ' + token &&
+      (await js(`document.querySelector('.search-report')?.textContent.includes(${JSON.stringify(staleFile)})`)) === true)
+    await clickSearch('.search-replacement .replace-all')
+    await sleep(600)
+    check('sidebar refreshes after replacement and excludes name-only hits',
+      await fs.readFile(staleFile, 'utf8') === 'external edit ' &&
+      (await js(`document.querySelector('.search-replacement .replace-all').disabled &&
+        !document.querySelector('.replace-file, .replace-hit') && document.querySelectorAll('.search-badge').length === 2`)) === true)
+
+    await fs.writeFile(otherFile, 'sample Sample SAMPLE')
+    await setSearchInput('.search-input', 'sample')
+    await setSearchInput('.search-replacement input', 'word')
+    await clickSearch('.preserve-case')
+    await sleep(600)
+    const replacementPreview = await js(`Array.from(document.querySelectorAll('.search-hit'), hit => [
+      hit.querySelector('del')?.textContent, hit.querySelector('ins')?.textContent
+    ])`)
+    check('sidebar previews removed text and case-preserved replacement before writing',
+      JSON.stringify(replacementPreview) === JSON.stringify([['sample', 'word'], ['Sample', 'Word'], ['SAMPLE', 'WORD']]) &&
+      await fs.readFile(otherFile, 'utf8') === 'sample Sample SAMPLE',
+      JSON.stringify(replacementPreview))
+    await clickSearch('.search-replacement .replace-all')
+    await sleep(600)
+    check('sidebar AB control preserves matched case', await fs.readFile(otherFile, 'utf8') === 'word Word WORD')
+    await clickSearch('.preserve-case')
+
+    win.webContents.send(IPC.menuAction, 'toggle-source')
+    await sleep(300)
+    await js(`(() => {
+      const input = document.querySelector('.source-editor')
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'unsaved X42 edit')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await fs.writeFile(otherFile, 'X23 X45')
+    await clickSearch('.search-options .mode-btn:last-child')
+    await setSearchInput('.search-input', 'X[0-9]+')
+    await setSearchInput('.search-replacement input', 'done')
+    await clickSearch('.search-replacement .replace-all')
+    await sleep(650)
+    check('sidebar regex replace-all updates a dirty buffer and a saved file together',
+      (await js(`document.querySelector('.source-editor').value === 'unsaved done edit' && document.title.startsWith('●')`)) === true &&
+      await fs.readFile(otherFile, 'utf8') === 'done done' &&
+      await fs.readFile(replaceFile, 'utf8') === documentText(repeated.map((_, n) => '$&' + n)))
+    await clickSearch('.search-options .mode-btn:last-child')
+    await clickSearch('.search-disclosure')
+    win.webContents.send(IPC.menuAction, 'toggle-source')
+    await sleep(300)
+
     const uiSearch = (await js(`(async () => {
       const input = document.querySelector('.search-input')
       if (!input) return { ok: false }
@@ -1115,14 +1288,15 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
       input.dispatchEvent(new Event('input', { bubbles: true }))
       await new Promise(r => setTimeout(r, 1400))
       const hits = Array.from(document.querySelectorAll('.search-hit'))
+      const looseMatch = hits.some(h => h.textContent.includes('hello from a standalone file'))
       const firstHit = hits.find(h => h.textContent.includes('hello world'))
       if (!firstHit) return { ok: true, hits: hits.length, labels: hits.slice(0, 3).map(h => h.textContent) }
       firstHit.click()
       await new Promise(r => setTimeout(r, 1200))
       const sel = window.getSelection()?.toString() ?? ''
       const h1 = document.querySelector('.ProseMirror h1')?.textContent
-      return { ok: true, hits: hits.length, sel, h1 }
-    })()`)) as { ok?: boolean; hits?: number; labels?: string[]; sel?: string; h1?: string | null }
+      return { ok: true, hits: hits.length, looseMatch, sel, h1 }
+    })()`)) as { ok?: boolean; hits?: number; looseMatch?: boolean; labels?: string[]; sel?: string; h1?: string | null }
     check(
       'search panel shows results',
       uiSearch?.ok === true && (uiSearch.hits ?? 0) >= 2,
@@ -1133,6 +1307,7 @@ export async function runSelfTest(win: BrowserWindow): Promise<void> {
       uiSearch?.h1 === 'Keyword Alpha' && uiSearch?.sel?.toLowerCase() === 'hello',
       JSON.stringify({ h1: uiSearch?.h1, sel: uiSearch?.sel })
     )
+    check('sidebar searches standalone files together with open folders', uiSearch.looseMatch === true)
 
     const regexUi = (await js(`(async () => {
       const buttons = Array.from(document.querySelectorAll('.search-panel .mode-btn'))

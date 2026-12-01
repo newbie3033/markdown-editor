@@ -12,7 +12,6 @@ import {
   type SaveImageResult,
   type RemoteImageResult,
   type PickImageResult,
-  type FileSearchResult,
   type SaveChoice,
   type SearchFlags,
   type FileVersion,
@@ -108,8 +107,9 @@ const api: InkMarkApi = {
 
   pickImage: (): Promise<PickImageResult> => ipcRenderer.invoke(IPC.pickImage),
 
-  searchFiles: (folderPath: string, query: string, flags?: SearchFlags): Promise<FileSearchResult[]> =>
-    ipcRenderer.invoke(IPC.searchFiles, folderPath, query, flags),
+  searchFiles: (targetPath, query, flags, options) =>
+    ipcRenderer.invoke(IPC.searchFiles, targetPath, query, flags, options),
+  prepareReplacement: (request, draft) => ipcRenderer.invoke(IPC.prepareReplacement, request, draft),
 
   findRegexMatches: (
     segments: RegexTextSegment[],
